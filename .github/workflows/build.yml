@@ -1,0 +1,90 @@
+
+name: Build QuickClient
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project (ZIP or sources)
+        shell: bash
+        run: |
+          set -e
+          ZIP=$(find . -type f -name '*.zip' -not -path './.git/*' -not -path './_project/*' | head -n 1)
+
+          if [ -n "$ZIP" ]; then
+            echo "Using ZIP: $ZIP"
+            rm -rf _project
+            mkdir -p _project
+            unzip -q -o "$ZIP" -d _project
+          else
+            echo "No ZIP found, using repository sources"
+            mkdir -p _project
+            shopt -s dotglob
+            for f in *; do
+              [ "$f" = "_project" ] || [ "$f" = ".git" ] || cp -r "$f" _project/
+            done
+          fi
+
+          chmod -R u+rwX _project
+          GRADLE_FILE=$(find _project -name build.gradle -type f | head -n 1)
+
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "build.gradle not found"
+            exit 1
+          fi
+
+          PROJECT=$(dirname "$GRADLE_FILE")
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "Project root: $PROJECT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare wrapper
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
+      - name: Build
+        working-directory: ${{ env.PROJECT }}
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: Prepare Release Files
+        shell: bash
+        run: |
+          set -e
+          mkdir -p release-files
+
+          find "${PROJECT}/build/libs" -maxdepth 1 -type f -name '*.jar' \
+            ! -name '*-sources.jar' \
+            ! -name '*-dev.jar' \
+            -exec cp {} release-files/ \;
+
+          if [ -z "$(ls -A release-files)" ]; then
+            echo "No JAR files found!"
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: QuickClient v1.0.${{ github.run_number }}
+          generate_release_notes: true
+          files: release-files/*.jar
